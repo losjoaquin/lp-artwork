@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Visor 3D del vinilo</title>
-<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Permite cambiar entre versiones de la galleta A y de las letras. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
+<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Permite cambiar entre versiones de la galleta A y de las letras, y verlo a tamaño real tras calibrar la pantalla con una tarjeta. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{color-scheme:light;--ink:#1d1a16;--red:#c9291a;--sand:#cdbda6;--paper:#f6f1e8;--line:#1d1a1633}
@@ -26,16 +26,30 @@ button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 input[type=range]{flex:1;height:44px;margin:0;accent-color:var(--red);cursor:pointer}
 #views{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding:3px}#views button{flex:none}
 #vers{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 26px;padding:0 3px}#vers div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#vers span{margin-right:4px}
+#cal{position:fixed;right:16px;top:64px}[hidden]{display:none!important}
+dialog{border:0;border-radius:8px;background:var(--paper);color:var(--ink);padding:20px;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto}
+dialog::backdrop{background:#1d1a16a6}dialog h2{margin:0 0 6px;font-size:20px;line-height:1.1}dialog p{margin:0 0 14px;max-width:52ch}
+#card{margin:0 auto 12px;border:1px solid var(--ink);border-radius:3.2mm;background:#cdbda6;max-height:46vh}
+.row{display:flex;gap:10px;align-items:center}.end{justify-content:flex-end;flex-wrap:wrap;margin-top:12px}
+@media(max-width:760px){header{top:64px}#hint{top:134px}}
 #load{position:fixed;inset:0;display:grid;place-content:center;text-align:center;font-size:18px;pointer-events:none}
 #hint{position:fixed;left:30px;top:84px;font-size:14px;max-width:270px;pointer-events:none}
-@media(max-width:680px){footer{grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 12px 10px}.modes{position:fixed;right:8px;top:64px}#hint{display:none}h1{font-size:18px}header{left:8px;top:64px;padding:5px 10px}header p{font-size:13px}#zoom{right:8px;gap:4px}#zoom button{padding:0 11px}#pct{min-width:54px;font-size:15px}}
+@media(max-width:680px){footer{grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 12px 10px}.modes{position:fixed;right:8px;top:64px}#hint{display:none}h1{font-size:18px}header{left:8px;top:64px;padding:5px 10px}header p{font-size:13px}#zoom{right:8px;gap:4px}#zoom button{padding:0 9px;font-size:14px}#cal{right:8px;top:114px}dialog{padding:14px}#pct{min-width:54px;font-size:15px}}
 </style>
 </head>
 <body>
 <canvas id="c" tabindex="0" aria-label="Vinilo en 3D. Flechas para rotar, mayúsculas y flechas para mover, más y menos para el zoom"></canvas>
 <header><h1>Joaquín Fénix</h1><p>Los amigos son para siempre</p></header>
-<div id="hint">Arrastra para rotar, rueda para acercarte. Doble clic en un punto para verlo a 1:1.</div>
-<div id="zoom"><span id="pct" aria-live="off"></span><button id="out" aria-label="Alejar">−</button><button id="in" aria-label="Acercar">+</button><button id="one" title="Un píxel del arte en cada píxel de la pantalla">1:1</button></div>
+<div id="hint">Arrastra para rotar, rueda para acercarte. Doble clic en un punto para verlo a píxel 1:1.</div>
+<div id="zoom"><span id="pct" aria-live="off"></span><button id="out" aria-label="Alejar">−</button><button id="in" aria-label="Acercar">+</button><button id="one" aria-pressed="false" title="Un píxel del arte en cada píxel de la pantalla">Píxel 1:1</button><button id="real" aria-pressed="false" title="Un milímetro del vinilo mide un milímetro en la pantalla">Tamaño real</button></div>
+<button id="cal" hidden>Calibrar pantalla</button>
+<dialog id="dlg" aria-labelledby="dt">
+<h2 id="dt">Calibrar la pantalla</h2>
+<p>Apoya en la pantalla una tarjeta bancaria o un DNI y ajusta el recuadro hasta que <b id="side"></b> coincida. Solo hay que hacerlo una vez en cada pantalla.</p>
+<div id="card"></div>
+<div class="row"><button id="cm" aria-label="Más estrecho">−</button><input id="cs" type="range" min="1.5" max="10" step=".005" aria-label="Ancho del recuadro"><button id="cp" aria-label="Más ancho">+</button></div>
+<div class="row end"><button id="cx">Cancelar</button><button id="ok" aria-pressed="true">Guardar y ver a tamaño real</button></div>
+</dialog>
 <div id="load" role="status">Cargando el arte…</div>
 <footer>
 <div class="piece"><button id="bi">Sacar inner</button><input id="si" type="range" min="0" max="1" step=".005" aria-label="Posición del inner"></div>
@@ -182,7 +196,7 @@ wall('d', DR, DT/2); wall('d', HR, DT/2);
 // ---- camara ----
 const FOV = 30 * Math.PI / 180, TAN = Math.tan(FOV / 2);
 const cam = {yaw: -.5, pitch: .16, dist: 14, t: [0,0,0]};
-let goal = null, W = 1, H = 1, dpr = 1, ready = false, dirty = true, mode = 'r', exact = null;
+let goal = null, W = 1, H = 1, dpr = 1, ready = false, dirty = true, mode = 'r', exact = null, real = null;
 const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
 function axes(c = cam) {
   const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw), cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
@@ -201,7 +215,7 @@ function pick(px, py) {                                    // px fisicos desde e
   }
   return best;
 }
-const ui = () => { const f = document.querySelector('footer').getBoundingClientRect().height; return {b: f + 14, t: innerWidth > 680 ? 74 : 112}; };
+const ui = () => { const f = document.querySelector('footer').getBoundingClientRect().height; return {b: f + 14, t: innerWidth > 760 ? 74 : 112}; };
 function fit(yaw, pitch, only) {                           // encuadra una pieza o todas
   const s = want, lo = [9,9], hi = [-9,-9];
   for (const p of only ? [only] : ['s','i','d']) { const o = pos(p, s), h = p === 's' ? S/2 : p === 'i' ? I/2 : DR; [0,1].forEach(i => { lo[i] = Math.min(lo[i], o[i]-h); hi[i] = Math.max(hi[i], o[i]+h); }); }
@@ -210,26 +224,52 @@ function fit(yaw, pitch, only) {                           // encuadra una pieza
   return {yaw, pitch, dist, t: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2 - (a.b - a.t) / 2 / pxu, 0]};
 }
 const near = (y, ref) => y + Math.round((ref - y) / 2 / Math.PI) * 2 * Math.PI;
-function go(g, ex = null) { g.yaw = near(g.yaw, cam.yaw); goal = g; exact = ex; dirty = true; }
+function go(g, ex = null, re = null) { g.yaw = near(g.yaw, cam.yaw); goal = g; exact = ex; real = re; dirty = true; }
 let homeDist = 14;
 function home(yaw = -.5, pitch = .16, only) { const g = fit(yaw, pitch, only); homeDist = fit(yaw, pitch).dist; setMode('r'); go(g); }
 
 const seen = () => { $('hint').hidden = true; };
 function zoomAt(k, px = 0, py = 0) {
   seen();
-  goal = null; exact = null;
+  goal = null; exact = real = null;
   const h = pick(px, py), A = axes(); let P, d;
   if (h) { P = h.P; d = h.s; } else { d = cam.dist; P = mad(mad(mad(A.E, A.F, d), A.R, px / focal() * d), A.Y, py / focal() * d); }
   const min = focal() / (h ? h.f.d : RC);                  // aqui 1 texel = 1 pixel fisico
   if (k < 1) k = Math.min(1, Math.max(k, min / d)); else k = Math.max(1, Math.min(k, homeDist * 2 / cam.dist));
   cam.t = cam.t.map((v, i) => P[i] + (v - P[i]) * k); cam.dist *= k; dirty = true;
 }
-function toOne(px = 0, py = 0) {                           // de frente y a tamano exacto
+function facing(px, py) {                                  // cara que hay en ese punto, o la mas cercana
   const h = pick(px, py), A = axes(), far = k => Math.hypot(...mad(pos(FACES[k].p), cam.t, -1));
   const k = h ? h.k : Object.keys(FACES).filter(k => k !== 'spine' && dot(A.F, FACES[k].n) < 0).sort((a, b) => far(a) - far(b))[0] || 'front', f = FACES[k], o = pos(f.p), P = h ? h.P : o;
-  const t = mad(P, f.n, dot(o, f.n) + f.z - dot(P, f.n)), yaw = Math.atan2(f.n[0], f.n[2]);
-  seen(); setMode('m'); go({yaw, pitch: 0, dist: focal() / f.d, t}, k);
+  return {k, f, o, yaw: Math.atan2(f.n[0], f.n[2]), t: mad(P, f.n, dot(o, f.n) + f.z - dot(P, f.n))};
 }
+function toOne(px = 0, py = 0) {                           // de frente, 1 texel = 1 pixel fisico
+  const a = facing(px, py); seen(); setMode('m'); go({yaw: a.yaw, pitch: 0, dist: focal() / a.f.d, t: a.t}, a.k);
+}
+
+// ---- tamano real: el navegador no sabe cuanto mide la pantalla, asi que se calibra ----
+const KEY = 'visor-px-mm-' + screen.width + 'x' + screen.height;
+let ppm = 0; try { ppm = +localStorage.getItem(KEY) || 0; } catch {}   // px fisicos por mm; no depende del zoom del navegador
+const guess = () => dpr * (matchMedia('(pointer:coarse)').matches && innerWidth < 760 ? 6.2 : 96 / 25.4);
+const realDist = () => focal() / (100 * ppm);
+function toReal() {
+  if (!ppm) return calibrate();
+  const a = facing(0, 0), d = realDist(), t = a.t;
+  if (cam.dist > d * 1.05) { const b = ui(), c = mad(a.o, a.f.n, a.f.z); c[1] -= (b.b - b.t) / 2 * dpr / (100 * ppm); t.splice(0, 3, ...c); }   // desde lejos, centra la pieza
+  seen(); setMode('m'); go({yaw: a.yaw, pitch: 0, dist: d, t}, null, a.k);
+}
+let trial = 0;                                             // px CSS por mm mientras se ajusta
+function drawCard() {                                      // tarjeta ID-1: 85,60 x 53,98 mm; de pie si no cabe
+  const up = innerWidth < 760, w = up ? 53.98 : 85.6, h = up ? 85.6 : 53.98;
+  $('card').style.cssText = `box-sizing:border-box;width:${w * trial}px;height:${h * trial}px;border-radius:${3.18 * trial}px`;
+  $('side').textContent = up ? 'el lado corto' : 'el lado largo'; $('cs').value = trial;
+}
+function calibrate() { trial = (ppm || guess()) / dpr; $('dlg').showModal(); drawCard(); }
+const nudge = d => { trial = Math.max(1.5, Math.min(10, trial + d)); drawCard(); };
+$('cs').oninput = e => { trial = +e.target.value; drawCard(); };
+$('cm').onclick = () => nudge(-.01); $('cp').onclick = () => nudge(.01);
+$('cx').onclick = () => $('dlg').close(); $('cal').onclick = calibrate; $('real').onclick = toReal;
+$('ok').onclick = () => { ppm = trial * dpr; try { localStorage.setItem(KEY, ppm); } catch {} $('dlg').close(); toReal(); };
 function snap() {                                          // centra cada texel en su pixel
   const f = FACES[exact], o = pos(f.p), ox = dot(o, f.r) + f.l, oy = o[1] + f.t;
   const x = dot(cam.t, f.r), y = cam.t[1], fx = (Math.round((x - ox) * f.d - W/2) + W/2) / f.d + ox, fy = oy - (Math.round((oy - y) * f.d - H/2) + H/2) / f.d;
@@ -252,7 +292,7 @@ function render() {
     gl.bindVertexArray(d.va); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
   }
   const h = pick(0, 0), z = exact && !goal ? 1 : focal() / (h ? h.s * h.f.d : cam.dist * RC);
-  $('pct').textContent = (z > .995 ? 100 : z < .1 ? (z * 100).toFixed(1).replace('.', ',') : Math.min(99, Math.round(z * 100))) + ' %';
+  $('pct').textContent = (z > .995 && z < 1.005 ? 100 : z > 1 ? Math.round(z * 100) : z < .1 ? (z * 100).toFixed(1).replace('.', ',') : Math.min(99, Math.round(z * 100))) + ' %';
 }
 let last = 0;
 function frame(now) {
@@ -271,6 +311,7 @@ function frame(now) {
 
 // ---- controles ----
 function sync() {
+  $('one').setAttribute('aria-pressed', !!exact); $('real').setAttribute('aria-pressed', !!real); $('cal').hidden = !real;
   for (const [k, b, s, n] of [['i','bi','si','inner'],['d','bd','sd','disco']]) {
     if (document.activeElement !== $(s) || want[k] !== +$(s).value) $(s).value = want[k];
     const x = (want[k] > .5 ? 'Guardar ' : 'Sacar ') + n; if ($(b).textContent !== x) $(b).textContent = x;
@@ -296,8 +337,8 @@ function pan(dx, dy) {                                     // px fisicos
   cam.t = mad(mad(cam.t, A.R, -dx * k), A.Y, -dy * k); dirty = true;
 }
 function pivot() { if (cam.dist < homeDist * .6) { const h = pick(0, 0); if (h) { const A = axes(); cam.t = h.P; cam.dist = h.s; } } }
-function turn(dx, dy) { seen(); goal = null; exact = null; cam.yaw -= dx * .006; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * .006)); dirty = true; }
-cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); two = null; if (pts.size === 1) { if (goal) { goal = null; exact = null; } pivot(); } };
+function turn(dx, dy) { seen(); goal = null; exact = real = null; cam.yaw -= dx * .006; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * .006)); dirty = true; }
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); two = null; if (pts.size === 1) { if (goal) { goal = null; exact = real = null; } pivot(); } };
 cv.onpointermove = e => {
   const p = pts.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY;
   if (pts.size === 1) { if (mode === 'm' || e.shiftKey || e.buttons & 6) pan(dx * dpr, -dy * dpr); else turn(dx, dy); }
@@ -313,13 +354,13 @@ cv.addEventListener('wheel', e => { e.preventDefault(); if (exact && !goal && e.
 cv.onkeydown = e => {
   const a = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[e.key];
   if (a) { e.shiftKey || mode === 'm' ? pan(-a[0] * 60, a[1] * 60) : (pivot(), turn(a[0] * 16, a[1] * 16)); }
-  else if (e.key === '+') zoomAt(.8); else if (e.key === '-') zoomAt(1.25); else if (e.key === '1') toOne(); else if (e.key === '0') home(); else return;
+  else if (e.key === '+') zoomAt(.8); else if (e.key === '-') zoomAt(1.25); else if (e.key === '1') toOne(); else if (e.key === '2') toReal(); else if (e.key === '0') home(); else return;
   e.preventDefault();
 };
 let sized = false;
 function size(w, h) {
   if (w === W && h === H) return; const was = exact; W = cv.width = w; H = cv.height = h; dpr = w / Math.max(1, innerWidth); dirty = true;
-  if (!sized) { sized = true; Object.assign(cam, fit(-.5, .16)); homeDist = cam.dist; } else if (was) { goal = null; cam.dist = focal() / FACES[was].d; } else home(cam.yaw, cam.pitch);
+  if (!sized) { sized = true; Object.assign(cam, fit(-.5, .16)); homeDist = cam.dist; } else if (was) { goal = null; cam.dist = focal() / FACES[was].d; } else if (real) { goal = null; cam.dist = realDist(); } else home(cam.yaw, cam.pitch);
 }
 const ro = new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize?.[0]; b ? size(b.inlineSize, b.blockSize) : size(Math.round(e.contentRect.width * devicePixelRatio), Math.round(e.contentRect.height * devicePixelRatio)); });
 try { ro.observe(cv, {box: 'device-pixel-content-box'}); } catch { ro.observe(cv); }
@@ -356,7 +397,7 @@ drawVers();
 })().catch(e => { $('load').textContent = 'No se ha podido cargar el arte: ' + e.message; });
 requestAnimationFrame(frame);
 const settle = () => { Object.assign(st, want); if (goal) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; } render(); sync(); };
-window.visor = {pos, cur, setVer, axes, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
+window.visor = {get real() { return real; }, get ppm() { return ppm; }, pos, cur, setVer, axes, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
 }
 </script>
 </body>
