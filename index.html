@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Visor 3D del vinilo</title>
-<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
+<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Permite cambiar entre versiones de la galleta A y de las letras. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{color-scheme:light;--ink:#1d1a16;--red:#c9291a;--sand:#cdbda6;--paper:#f6f1e8;--line:#1d1a1633}
@@ -25,6 +25,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .piece{display:flex;gap:12px;align-items:center}.piece button{width:132px;flex:none}
 input[type=range]{flex:1;height:44px;margin:0;accent-color:var(--red);cursor:pointer}
 #views{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding:3px}#views button{flex:none}
+#vers{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 26px;padding:0 3px}#vers div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#vers span{margin-right:4px}
 #load{position:fixed;inset:0;display:grid;place-content:center;text-align:center;font-size:18px;pointer-events:none}
 #hint{position:fixed;left:30px;top:84px;font-size:14px;max-width:270px;pointer-events:none}
 @media(max-width:680px){footer{grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 12px 10px}.modes{position:fixed;right:8px;top:64px}#hint{display:none}h1{font-size:18px}header{left:8px;top:64px;padding:5px 10px}header p{font-size:13px}#zoom{right:8px;gap:4px}#zoom button{padding:0 11px}#pct{min-width:54px;font-size:15px}}
@@ -41,6 +42,7 @@ input[type=range]{flex:1;height:44px;margin:0;accent-color:var(--red);cursor:poi
 <div class="piece"><button id="bd">Sacar disco</button><input id="sd" type="range" min="0" max="1" step=".005" aria-label="Posición del disco"></div>
 <div class="modes"><button id="mr" aria-pressed="true">Rotar</button> <button id="mm" aria-pressed="false">Mover</button></div>
 <div id="views"></div>
+<div id="vers"></div>
 </footer>
 <!--TEX-->
 <script>
@@ -63,6 +65,12 @@ const FACES = {
   labelA: {p: 'd', n: [0,0,1],  r: [1,0,0],  z: DT/2, hw: DR, hh: DR, round: 1, d: RL, tw: 1252, th: 1252, l: -.53, t: .53},
   labelB: {p: 'd', n: [0,0,-1], r: [-1,0,0], z: DT/2, hw: DR, hh: DR, round: 1, d: RL, tw: 1252, th: 1252, l: -.53, t: .53},
 };
+// versiones del arte por cara: [archivo, nombre]. Si falta un archivo, su opcion no aparece
+const VERS = {
+  labelA: {t: 'Galleta A', o: [['labelA', 'v2 final'], ['labelA-v3', 'v3'], ['labelA-v4', 'v4']]},
+  letras: {t: 'Letras', o: [['letras', 'Actual'], ['letras-contraste', 'Contraste']]},
+};
+const cur = {}; for (const k in FACES) cur[k] = k;
 const st = {i: 1, d: .62}, want = {i: 1, d: .62};
 const pos = (p, s = st) => p === 's' ? [0,0,0] : [s.i * OUTX, p === 'd' ? s.d * OUTY : 0, 0];
 
@@ -240,7 +248,7 @@ function render() {
   gl.uniformMatrix4fv(UL.vp, false, mat(c)); gl.uniform3fv(UL.F, A.F); gl.uniform3fv(UL.R, A.R); gl.uniform3fv(UL.Y, A.Y);
   for (const d of draws) {
     gl.uniform3fv(UL.off, pos(d.p)); gl.uniform1i(UL.kind, d.kind); gl.uniform1f(UL.ex, d.p === 's' ? 0 : d.p === 'i' ? 1 : st.i > .999 ? 2 : 1);
-    if (d.t) gl.bindTexture(gl.TEXTURE_2D, tex[d.t]);
+    if (d.t) gl.bindTexture(gl.TEXTURE_2D, tex[cur[d.t]] || tex[d.t]);
     gl.bindVertexArray(d.va); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
   }
   const h = pick(0, 0), z = exact && !goal ? 1 : focal() / (h ? h.s * h.f.d : cam.dist * RC);
@@ -317,25 +325,38 @@ const ro = new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize?.
 try { ro.observe(cv, {box: 'device-pixel-content-box'}); } catch { ro.observe(cv); }
 
 // ---- texturas: sin perdida, a su resolucion original ----
+const an = gl.getExtension('EXT_texture_filter_anisotropic'), jobs = {};
+const load = n => jobs[n] ||= (async () => {
+  const el = $('tex-' + n); let blob;
+  if (el) { const s = atob(el.textContent.trim()), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); blob = new Blob([a], {type: 'image/webp'}); el.remove(); }
+  else { const r = await fetch(n + '.webp'); if (!r.ok) throw Error(n); blob = await r.blob(); }
+  const im = await createImageBitmap(blob, {premultiplyAlpha: 'none', colorSpaceConversion: 'none'}), x = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, x);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im); im.close(); gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+  tex[n] = x; await new Promise(r => setTimeout(r));
+})();
+function drawVers() {
+  $('vers').innerHTML = Object.entries(VERS).filter(([, v]) => v.o.length > 1).map(([k, v]) => `<div role="group" aria-label="Versión: ${v.t}"><span>${v.t}</span>${v.o.map(([n, l]) => `<button data-k="${k}" data-n="${n}" aria-pressed="${cur[k] === n}">${l}</button>`).join('')}</div>`).join('');
+}
+async function setVer(k, n) {                              // la camara no se mueve si la cara ya esta a la vista
+  const f = FACES[k], hid = want.i < 1 || (f.p === 'd' && want.d < .6) || dot(axes().F, f.n) > -.2;
+  cur[k] = n; for (const b of $('vers').querySelectorAll('button')) b.setAttribute('aria-pressed', cur[b.dataset.k] === b.dataset.n);
+  if (hid) $('views').children[VIEWS.findIndex(v => v[1] === k)].click();
+  dirty = true; try { await load(n); } catch {} dirty = true;
+}
+$('vers').onclick = e => { const b = e.target.dataset; if (b.n) setVer(b.k, b.n); };
+drawVers();
 (async () => {
-  const an = gl.getExtension('EXT_texture_filter_anisotropic'), names = Object.keys(FACES); let done = 0;
-  for (const n of names) {
-    const el = $('tex-' + n); let blob;
-    if (el) { const s = atob(el.textContent.trim()), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); blob = new Blob([a], {type: 'image/webp'}); el.remove(); }
-    else { const r = await fetch(n + '.webp'); if (!r.ok) throw Error(n); blob = await r.blob(); }
-    const im = await createImageBitmap(blob, {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
-    gl.bindTexture(gl.TEXTURE_2D, tex[n] = gl.createTexture());
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im); im.close(); gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
-    $('load').textContent = `Cargando el arte… ${++done} de ${names.length}`;
-    await new Promise(r => setTimeout(r));
-  }
+  const names = Object.keys(FACES); let done = 0;
+  for (const n of names) { await load(n); $('load').textContent = `Cargando el arte… ${++done} de ${names.length}`; }
   $('load').remove(); ready = true; dirty = true;
+  for (const k in VERS) for (const o of [...VERS[k].o]) try { await load(o[0]); } catch { VERS[k].o = VERS[k].o.filter(x => x !== o); if (cur[k] === o[0]) cur[k] = k; drawVers(); dirty = true; }
 })().catch(e => { $('load').textContent = 'No se ha podido cargar el arte: ' + e.message; });
 requestAnimationFrame(frame);
 const settle = () => { Object.assign(st, want); if (goal) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; } render(); sync(); };
-window.visor = {pos, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
+window.visor = {pos, cur, setVer, axes, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
 }
 </script>
 </body>
