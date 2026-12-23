@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Visor 3D del vinilo</title>
-<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Permite cambiar entre versiones de la galleta A y de las letras, y verlo a tamaño real tras calibrar la pantalla con una tarjeta. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
+<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Permite cambiar entre versiones de la galleta A y de las letras, y verlo a tamaño real tras calibrar la pantalla con una tarjeta. Un tocadiscos hace girar el disco, sin sonido. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{color-scheme:light;--ink:#1d1a16;--red:#c9291a;--sand:#cdbda6;--paper:#f6f1e8;--line:#1d1a1633}
@@ -25,6 +25,7 @@ button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
 .piece{display:flex;gap:12px;align-items:center}.piece button{width:132px;flex:none}
 input[type=range]{flex:1;height:44px;margin:0;accent-color:var(--red);cursor:pointer}
 #views{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding:3px}#views button{flex:none}
+#play{position:sticky;left:0;min-width:112px;background:var(--red);border-color:var(--red);color:#fff}
 #vers{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 26px;padding:0 3px}#vers div{display:flex;flex-wrap:wrap;gap:6px;align-items:center}#vers span{margin-right:4px}
 #cal{position:fixed;right:16px;top:64px}[hidden]{display:none!important}
 dialog{border:0;border-radius:8px;background:var(--paper);color:var(--ink);padding:20px;width:max-content;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto}
@@ -85,16 +86,16 @@ const VERS = {
   letras: {t: 'Letras', o: [['letras', 'Actual'], ['letras-contraste', 'Contraste']]},
 };
 const cur = {}; for (const k in FACES) cur[k] = k;
-const st = {i: 1, d: .62}, want = {i: 1, d: .62};
-const pos = (p, s = st) => p === 's' ? [0,0,0] : [s.i * OUTX, p === 'd' ? s.d * OUTY : 0, 0];
+const st = {i: 1, d: .62, p: 0}, want = {i: 1, d: .62, p: 0}, LIFT = .25;   // p: 1 con el disco sobre el tocadiscos
+const pos = (p, s = st) => p === 's' ? [0,0,0] : [s.i * OUTX, p === 'd' ? s.d * OUTY + s.p * LIFT : 0, 0];
 
 // ---- shaders ----
 const VS = `#version 300 es
 layout(location=0) in vec3 a;layout(location=1) in vec3 n;layout(location=2) in vec2 t;
-uniform mat4 vp;uniform vec3 off;out vec3 N,L;out vec2 U;
-void main(){N=n;L=a;U=t;gl_Position=vp*vec4(a+off,1.);}`;
+uniform mat4 vp;uniform mat3 M;uniform vec3 off;out vec3 N,L,Q;out vec2 U;
+void main(){N=M*n;L=a;Q=M*a;U=t;gl_Position=vp*vec4(Q+off,1.);}`;
 const FS = `#version 300 es
-precision highp float;in vec3 N,L;in vec2 U;out vec4 o;
+precision highp float;in vec3 N,L,Q;in vec2 U;out vec4 o;uniform vec4 col;uniform float al;
 uniform sampler2D tx;uniform int kind;uniform vec3 F,R,Y,off;uniform float ex;
 float h(float x){return fract(sin(x*127.1)*43758.5453);}
 float vn(float x){float i=floor(x);return mix(h(i),h(i+1.),smoothstep(0.,1.,x-i));}
@@ -107,6 +108,12 @@ void main(){
   if(kind==0){c=texture(tx,U).rgb*lit;sp=.10*off0*pow(max(dot(n,normalize(K-F)),0.),30.);}
   else if(kind==1)c=vec3(.90,.88,.84)*mix(.62,1.,f);
   else if(kind==3)c=vec3(.42,.40,.37)*mix(.7,1.,f);
+  else if(kind>4){                                       // tocadiscos: color liso, col.a = brillo
+    vec3 k=normalize(-F+R*.45+Y*.8);c=col.rgb*(.50+.52*max(dot(n,k),0.));
+    sp=col.a*pow(max(dot(n,normalize(k-F)),0.),36.);
+    if(kind==6)c*=mix(.72,1.,smoothstep(1.55,1.95,length(L.xy-vec2(-.07,-.12))));   // sombra del plato
+    if(kind==7){float q=atan(L.y,L.x)*28.6479,w=fwidth(q);c*=mix(1.,.45,smoothstep(.2,.3,abs(fract(q)-.5))*(1.-smoothstep(.3,.8,w)));}
+  }
   else{
     float r=length(L.xy);c=vec3(.028,.028,.031);
     if(abs(n.z)>.5){
@@ -116,7 +123,7 @@ void main(){
       float gr=smoothstep(.595,.60,r)*(1.-smoothstep(1.460,1.465,r))*(1.-g);
       float w=fwidth(r),fi=vn(r*380.)*(1.-smoothstep(.3,1.,w*380.))+.5*smoothstep(.3,1.,w*380.),me=vn(r*60.);
       float micro=mix(1.,.75+.5*step(.5,fract(r*160.)),1.-smoothstep(.2,.6,w*160.));
-      vec3 t=vec3(-L.y,L.x,0.)/max(r,1e-4);
+      vec3 t=vec3(-Q.y,Q.x,0.)/max(r,1e-4);
       vec3 K2=normalize(-F-R*.8+Y*.25);
       float a=dot(t,normalize(K-F)),b=dot(t,normalize(K2-F));
       float s1=pow(max(1.-a*a,0.),70.),s2=pow(max(1.-b*b,0.),110.);
@@ -125,8 +132,8 @@ void main(){
     }else c+=.12*pow(max(dot(n,normalize(K-F)),0.),12.);
   }
   // sombra de la boca de la que sale cada pieza
-  if(ex>.5){float m=ex<1.5?(off.x+L.x-${(S/2).toFixed(4)}):(L.y+off.y-${(I/2).toFixed(4)});c*=mix(.62,1.,smoothstep(0.,.14,m));}
-  o=vec4(c+sp,1.);
+  if(ex>.5){float m=ex<1.5?(off.x+Q.x-${(S/2).toFixed(4)}):(Q.y+off.y-${(I/2).toFixed(4)});c*=mix(.62,1.,smoothstep(0.,.14,m));}
+  o=vec4((c+sp)*al,al);
 }`;
 const prog = gl.createProgram();
 for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
@@ -135,7 +142,7 @@ for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
   gl.attachShader(prog, sh);
 }
 gl.linkProgram(prog); gl.useProgram(prog);
-const u = k => gl.getUniformLocation(prog, k), UL = {vp: u('vp'), off: u('off'), kind: u('kind'), F: u('F'), R: u('R'), Y: u('Y'), ex: u('ex')};
+const u = k => gl.getUniformLocation(prog, k), UL = {M: u('M'), col: u('col'), al: u('al'), vp: u('vp'), off: u('off'), kind: u('kind'), F: u('F'), R: u('R'), Y: u('Y'), ex: u('ex')};
 
 // ---- geometria ----
 const draws = [], tex = {};
@@ -193,6 +200,51 @@ shell('i', I/2, IT, IB, 'y'); ['letras','gracias'].forEach(art);
 for (const [s, n] of [[1,'labelA'],[-1,'labelB']]) { ring('d', 0, HR, LR, DT/2, s, n); ring('d', 2, LR, DR, DT/2, s); }
 wall('d', DR, DT/2); wall('d', HR, DT/2);
 
+// ---- tocadiscos: origen en el centro del disco, z hacia la cara que suena ----
+const PIV = [1.70, 1.43, .17], ARM = 2.395, OFFS = -22 * Math.PI / 180;      // pivote, longitud eficaz y angulo del cabezal
+const DECK = {x0: -1.8, x1: 2.4, y0: -1.65, y1: 1.95};
+const CREAM = [.93,.91,.86,.10], DARK = [.13,.13,.14,.18], STEEL = [.74,.75,.77,.55], RED = [.79,.16,.10,.25];
+function solid(p, col, v, ix, kind = 5, xf) {
+  if (xf) for (let i = 0; i < v.length; i += 8) { const a = xf([v[i], v[i+1], v[i+2]], 1), n = xf([v[i+3], v[i+4], v[i+5]], 0); v.splice(i, 6, ...a, ...n); }
+  add(p, kind, v, ix); draws.at(-1).col = col;
+}
+function slab(p, col, x0, y0, x1, y1, r, z0, z1, kind, xf) {                 // prisma de esquinas redondeadas
+  const e = [], v = [], ix = [];
+  [[x1-r,y1-r,0],[x0+r,y1-r,1],[x0+r,y0+r,2],[x1-r,y0+r,3]].forEach(([x, y, q]) => { for (let i = 0; i <= 8; i++) { const a = (q + i / 8) * Math.PI / 2, c = Math.cos(a), s = Math.sin(a); e.push([x + r*c, y + r*s, c, s]); } });
+  const n = e.length;
+  for (const [z, s] of [[z1, 1], [z0, -1]]) { const b = v.length / 8; e.forEach(q => v.push(q[0], q[1], z, 0, 0, s, 0, 0)); for (let i = 1; i < n - 1; i++) ix.push(b, b+i, b+i+1); }
+  e.forEach(q => { for (const z of [z0, z1]) v.push(q[0], q[1], z, q[2], q[3], 0, 0, 0); });
+  for (let i = 0; i < n; i++) { const a = 2*n + 2*i, b = 2*n + 2*((i+1) % n); ix.push(a, a+1, b+1, a, b+1, b); }
+  solid(p, col, v, ix, kind, xf);
+}
+function rod(p, col, a, b, r0, r1 = r0, kind = 5, xf) {                      // cilindro o cono entre dos puntos, con tapas
+  const d = mad(b, a, -1), l = Math.hypot(...d), w = d.map(q => q / l), h = Math.abs(w[2]) > .9 ? [1,0,0] : [0,0,1];
+  const X = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];
+  let e = X(h, w); const m = Math.hypot(...e); e = e.map(q => q / m); const f = X(w, e), v = [], ix = [], n = r0 > .5 ? 192 : 36;
+  const at = (i, k) => { const g = i / n * 2 * Math.PI; return mad(mad([0,0,0], e, Math.cos(g) * k), f, Math.sin(g) * k); };
+  for (let i = 0; i <= n; i++) { const u = at(i, 1); v.push(...mad(a, u, r0), ...u, 0, 0, ...mad(b, u, r1), ...u, 0, 0); if (i < n) ix.push(2*i, 2*i+1, 2*i+3, 2*i, 2*i+3, 2*i+2); }
+  for (const [c, r, s] of [[a, r0, -1], [b, r1, 1]]) { const o = v.length / 8, N = w.map(q => q * s); for (let i = 0; i < n; i++) v.push(...mad(c, at(i, 1), r), ...N, 0, 0); for (let i = 1; i < n - 1; i++) ix.push(o, o+i, o+i+1); }
+  solid(p, col, v, ix, kind, xf);
+}
+{
+  const {x0, x1, y0, y1} = DECK, [px, py, pz] = PIV;
+  slab('deck', CREAM, x0, y0, x1, y1, .16, -.78, -.30, 6); slab('deck', DARK, x0+.05, y0+.05, x1-.05, y1-.05, .14, -.86, -.78);
+  for (const x of [x0+.45, x1-.45]) for (const y of [y0+.45, y1-.45]) rod('deck', DARK, [x,y,-1.02], [x,y,-.86], .2, .23);
+  rod('plat', STEEL, [0,0,-.27], [0,0,-.05], 1.56, 1.56, 7); rod('plat', DARK, [0,0,-.05], [0,0,-.0096], 1.53, 1.50);
+  rod('plat', STEEL, [0,0,-.05], [0,0,.07], .035, .030);
+  rod('deck', STEEL, [px,py,-.30], [px,py,-.24], .36); rod('deck', DARK, [px,py,-.24], [px,py,.04], .21, .19);
+  for (const s of [-1, 1]) slab('deck', STEEL, px-.07, py+s*.135-.025, px+.07, py+s*.135+.025, .02, .0, .25);
+  rod('deck', STEEL, [px+.11,.13,-.30], [px+.11,.13,.115], .045);
+  rod('deck', STEEL, [x0+.3,y0+.28,-.30], [x0+.3,y0+.28,-.25], .17); rod('deck', RED, [x0+.3,y0+.28,-.25], [x0+.3,y0+.28,-.23], .13);
+  slab('deck', DARK, x1-.29, -1.35, x1-.21, -.35, .03, -.30, -.292); slab('deck', STEEL, x1-.36, -.90, x1-.14, -.80, .03, -.292, -.22);
+  // brazo: x del pivote a la aguja
+  const hs = (a, k) => { const c = Math.cos(OFFS), s = Math.sin(OFFS); return [a[0]*c - a[1]*s + k*ARM, a[0]*s + a[1]*c, a[2]]; };
+  const b = hs([-.45, 0, -.03], 1), w = [-b[0]/b[0]*.2, -b[1]/b[0]*.2, 0];
+  rod('arm', STEEL, [w[0]*1.4, w[1]*1.4, 0], b, .042, .036); rod('arm', DARK, [w[0]*2.4, w[1]*2.4, 0], [w[0]*1.1, w[1]*1.1, 0], .15); rod('arm', STEEL, [0,-.11,0], [0,.11,0], .07);
+  slab('arm', DARK, -.46, -.085, .06, .085, .03, -.055, -.028, 5, hs); slab('arm', RED, -.27, -.07, .03, .07, .02, -.128, -.055, 5, hs);
+  rod('arm', STEEL, [ARM,0,-.128], [ARM,0,.009 - pz], .014, .003); rod('arm', STEEL, [-.02,.07,-.04], [.06,.27,-.02], .012, .012, 5, hs);
+}
+
 // ---- camara ----
 const FOV = 30 * Math.PI / 180, TAN = Math.tan(FOV / 2);
 const cam = {yaw: -.5, pitch: .16, dist: 14, t: [0,0,0]};
@@ -218,10 +270,10 @@ function pick(px, py) {                                    // px fisicos desde e
 const ui = () => { const f = document.querySelector('footer').getBoundingClientRect().height; return {b: f + 14, t: innerWidth > 760 ? 74 : 112}; };
 function fit(yaw, pitch, only) {                           // encuadra una pieza o todas
   const s = want, lo = [9,9], hi = [-9,-9];
-  for (const p of only ? [only] : ['s','i','d']) { const o = pos(p, s), h = p === 's' ? S/2 : p === 'i' ? I/2 : DR; [0,1].forEach(i => { lo[i] = Math.min(lo[i], o[i]-h); hi[i] = Math.max(hi[i], o[i]+h); }); }
-  const a = ui(), vh = H / dpr, free = Math.max(120, vh - a.b - a.t), w = (hi[0]-lo[0]) * Math.max(.25, Math.abs(Math.cos(yaw))) + .12, h = hi[1]-lo[1];
-  const pxu = Math.min(free * .94 / h, innerWidth * .88 / w), dist = vh / 2 / TAN / pxu + (hi[0]-lo[0]) / 2 * Math.abs(Math.sin(yaw));
-  return {yaw, pitch, dist, t: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2 - (a.b - a.t) / 2 / pxu, 0]};
+  for (const p of only ? [only] : ['s','i','d']) { const o = pos(p, s), h = p === 's' ? S/2 : p === 'i' ? I/2 : DR, q = p === 'd' && s.p ? [[2.4, -DECK.y0], [2.4, DECK.y1]] : [[h, h], [h, h]]; [0,1].forEach(i => { lo[i] = Math.min(lo[i], o[i]-q[0][i]); hi[i] = Math.max(hi[i], o[i]+q[1][i]); }); }
+  const a = ui(), vh = H / dpr, free = Math.max(120, vh - a.b - a.t), w = (hi[0]-lo[0]) * Math.max(.25, Math.abs(Math.cos(yaw))) + .12, h = (hi[1]-lo[1]) * Math.max(.4, Math.cos(pitch));
+  const pxu = Math.min(free * .94 / h, innerWidth * .88 / w), dist = vh / 2 / TAN / pxu + (hi[0]-lo[0]) / 2 * Math.abs(Math.sin(yaw)) + (hi[1]-lo[1]) / 2 * Math.abs(Math.sin(pitch)) * 1.25;
+  return {yaw, pitch, dist, t: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2 + (hi[1]-lo[1]) * .16 * Math.sin(pitch) - (a.b - a.t) / 2 / pxu, 0]};
 }
 const near = (y, ref) => y + Math.round((ref - y) / 2 / Math.PI) * 2 * Math.PI;
 function go(g, ex = null, re = null) { g.yaw = near(g.yaw, cam.yaw); goal = g; exact = ex; real = re; dirty = true; }
@@ -282,24 +334,63 @@ function mat(c) {
   const m = []; for (let i = 0; i < 3; i++) m.push(x*R[i], a*Y[i], -q*F[i], F[i]);
   m.push(x*e[0], a*e[1], q*e[2] + w, -e[2]); return m;
 }
+const ID = [1,0,0, 0,1,0, 0,0,1], ease = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); };
+const rotY = a => { const c = Math.cos(a), s = Math.sin(a); return [c,0,-s, 0,1,0, s,0,c]; }, rotZ = a => { const c = Math.cos(a), s = Math.sin(a); return [c,s,0, -s,c,0, 0,0,1]; };
+const mul = (A, B) => [0,1,2].flatMap(j => [0,1,2].map(i => A[i]*B[3*j] + A[3+i]*B[3*j+1] + A[6+i]*B[3*j+2])), app = (A, v) => [0,1,2].map(i => A[i]*v[0] + A[3+i]*v[1] + A[6+i]*v[2]);
+const PD = Math.hypot(PIV[0], PIV[1]), open = r => Math.acos((PD*PD + ARM*ARM - r*r) / (2 * PD * ARM));   // angulo del brazo con la aguja a radio r
+const needle = () => 1.455 - .85 * Math.min(1, P.t / 1200);                  // una cara dura unos 20 minutos
+function poses() {                                         // [matriz, posicion] de cada parte del tocadiscos
+  const C = pos('d'), M = rotY(-Math.PI * ease(.25, .75, P.phi)), away = 2.2 * (1 - ease(0, 1, P.tt)) + 2.1 * ease(0, .3, P.phi) * (1 - ease(.7, 1, P.phi)), at = v => mad(app(M, [v[0], v[1], v[2] - away]), C, 1);
+  const a = open(1.95) + (open(needle()) - open(1.95)) * ease(0, 1, P.sw), th = Math.atan2(-PIV[1], -PIV[0]) + a, up = .06 * (1 - ease(0, 1, P.low)) * ease(0, .15, P.sw);
+  return {deck: [M, at([0,0,0])], plat: [mul(M, rotZ(P.side * P.ang)), at([0,0,0])], arm: [mul(M, mul(rotZ(th), rotY(-up))), at(PIV)]};
+}
 function render() {
   const c = exact && !goal ? snap() : cam, A = axes(c);
-  gl.viewport(0, 0, W, H); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  gl.viewport(0, 0, W, H); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniformMatrix4fv(UL.vp, false, mat(c)); gl.uniform3fv(UL.F, A.F); gl.uniform3fv(UL.R, A.R); gl.uniform3fv(UL.Y, A.Y);
+  const tt = P.tt > 0 ? poses() : null, spin = P.ang ? rotZ(P.ang) : ID;
   for (const d of draws) {
-    gl.uniform3fv(UL.off, pos(d.p)); gl.uniform1i(UL.kind, d.kind); gl.uniform1f(UL.ex, d.p === 's' ? 0 : d.p === 'i' ? 1 : st.i > .999 ? 2 : 1);
+    if (d.col && !tt) continue;
+    gl.uniformMatrix3fv(UL.M, false, d.col ? tt[d.p][0] : d.p === 'd' ? spin : ID); gl.uniform1f(UL.al, d.col ? Math.min(1, P.tt * 2.5) : 1);
+    if (d.col) gl.uniform4fv(UL.col, d.col);
+    gl.uniform3fv(UL.off, d.col ? tt[d.p][1] : pos(d.p)); gl.uniform1i(UL.kind, d.kind); gl.uniform1f(UL.ex, d.p === 's' || d.col ? 0 : d.p === 'i' ? 1 : st.i > .999 ? 2 : 1);
     if (d.t) gl.bindTexture(gl.TEXTURE_2D, tex[cur[d.t]] || tex[d.t]);
     gl.bindVertexArray(d.va); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
   }
   const h = pick(0, 0), z = exact && !goal ? 1 : focal() / (h ? h.s * h.f.d : cam.dist * RC);
   $('pct').textContent = (z > .995 && z < 1.005 ? 100 : z > 1 ? Math.round(z * 100) : z < .1 ? (z * 100).toFixed(1).replace('.', ',') : Math.min(99, Math.round(z * 100))) + ' %';
 }
+// ---- reproduccion ----
+const RPM = 100 / 3, P = {on: false, tt: 0, phi: 0, side: 1, sw: 0, low: 0, w: 0, ang: 0, t: 0};
+// tt: tocadiscos en su sitio, phi: 0 cara A / 1 cara B, sw: brazo sobre el disco, low: aguja bajada, w: velocidad, ang: giro, t: segundos sonando
+function tick(dt, raw) {
+  const lin = (k, to, s) => { if (P[k] !== to) { const d = calm ? 1 : dt / s; P[k] = to > P[k] ? Math.min(to, P[k] + d) : Math.max(to, P[k] - d); dirty = true; } return P[k] === to; };
+  const z = axes().E[2], s = Math.abs(z) < .12 ? P.side : Math.sign(z);      // que cara ve la camara
+  if (P.on && P.tt === 0) { P.side = s; P.phi = s > 0 ? 0 : 1; P.t = 0; }
+  if (P.on && s === P.side) {
+    if (st.p === 1 && lin('tt', 1, .9) && lin('phi', s > 0 ? 0 : 1, 1.5) && lin('sw', 1, 1.1) && lin('low', 1, .6)) lin('w', 1, .9);
+  } else if (P.tt > 0) {                                   // parar o cambiar de cara: aguja arriba, brazo a su sitio
+    const still = lin('w', 0, .7);
+    if (lin('low', 0, .35) && lin('sw', 0, .7) && still) {
+      if (P.on) { P.side = s; P.t = 0; }
+      else { const to = Math.round(P.ang / 2 / Math.PI) * 2 * Math.PI, d = to - P.ang; P.ang = Math.abs(d) < .003 || calm ? 0 : P.ang + d * (1 - Math.exp(-dt * 6)); dirty = true; if (P.ang === 0) lin('tt', 0, .7); }
+    }
+  }
+  if (P.w) { P.ang = (P.ang - P.side * P.w * RPM / 60 * 2 * Math.PI * raw) % (2 * Math.PI); P.t += raw; dirty = true; }
+}
+function play(on) {
+  P.on = on; want.p = on ? 1 : 0; dirty = true; if (!on) return;
+  seen(); want.i = want.d = 1; const b = axes().E[2] < 0; home(b ? Math.PI + .4 : -.4, -.72, 'd');
+}
 let last = 0;
 function frame(now) {
-  requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!ready) return;
+  requestAnimationFrame(frame); const raw = Math.min(1, (now - last) / 1000), dt = Math.min(.05, raw); last = now; if (!ready) return;
   const k = calm ? 1 : 1 - Math.exp(-dt * 7);
   const step = (key, to) => { const d = to - st[key]; if (!d) return; st[key] = Math.abs(d) < .002 ? to : st[key] + d * k; dirty = true; };
-  if (want.i < 1 && st.d > 0) step('d', 0); else { step('i', want.i); if (st.i === 1) step('d', want.d); }
+  if (P.tt > 0) { if (P.on) step('p', 1); }                // con el tocadiscos puesto, nada mas se mueve
+  else if (!P.on && st.p > 0) step('p', 0);
+  else if (want.i < 1 && st.d > 0) step('d', 0); else { step('i', want.i); if (st.i === 1) step('d', want.d); if (P.on && st.i === 1 && st.d === 1) step('p', 1); }
+  tick(dt, raw);
   if (goal) {
     let e = Math.abs(goal.yaw - cam.yaw) + Math.abs(goal.pitch - cam.pitch) + Math.abs(Math.log(goal.dist / cam.dist)) + Math.hypot(...mad(goal.t, cam.t, -1)) / cam.dist;
     if (e < .0006) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; }
@@ -311,20 +402,21 @@ function frame(now) {
 
 // ---- controles ----
 function sync() {
-  $('one').setAttribute('aria-pressed', !!exact); $('real').setAttribute('aria-pressed', !!real); $('cal').hidden = !real;
+  $('one').setAttribute('aria-pressed', !!exact); $('real').setAttribute('aria-pressed', !!real); $('cal').hidden = !real; $('play').textContent = P.on ? 'Parar' : 'Reproducir'; $('play').setAttribute('aria-pressed', P.on);
   for (const [k, b, s, n] of [['i','bi','si','inner'],['d','bd','sd','disco']]) {
     if (document.activeElement !== $(s) || want[k] !== +$(s).value) $(s).value = want[k];
     const x = (want[k] > .5 ? 'Guardar ' : 'Sacar ') + n; if ($(b).textContent !== x) $(b).textContent = x;
   }
 }
 function setMode(m) { mode = m; $('mr').setAttribute('aria-pressed', m === 'r'); $('mm').setAttribute('aria-pressed', m === 'm'); cv.classList.toggle('mv', m === 'm'); }
-function setWant(k, v) { want[k] = v; if (k === 'd' && v > 0) want.i = 1; if (k === 'i' && v < 1) want.d = 0; home(cam.yaw, cam.pitch); }
+function setWant(k, v) { want[k] = v; if (k === 'd' && v > 0) want.i = 1; if (k === 'i' && v < 1) want.d = 0; if (want.i < 1 || want.d < 1) { P.on = false; want.p = 0; } home(cam.yaw, cam.pitch); }
 $('bi').onclick = () => setWant('i', want.i > .5 ? 0 : 1); $('bd').onclick = () => setWant('d', want.d > .5 ? 0 : 1);
 $('si').oninput = e => setWant('i', +e.target.value); $('sd').oninput = e => setWant('d', +e.target.value);
 $('mr').onclick = () => setMode('r'); $('mm').onclick = () => setMode('m');
 $('in').onclick = () => zoomAt(.7); $('out').onclick = () => zoomAt(1 / .7); $('one').onclick = () => toOne();
 const VIEWS = [['Todo'],['Portada','front'],['Contraportada','back'],['Lomo','spine'],['Letras','letras'],['Créditos','gracias'],['Cara A','labelA'],['Cara B','labelB']];
-$('views').innerHTML = VIEWS.map((v, i) => `<button data-i="${i}">${v[0]}</button>`).join('');
+$('views').innerHTML = '<button id="play" aria-pressed="false">Reproducir</button>' + VIEWS.map((v, i) => `<button data-i="${i}">${v[0]}</button>`).join('');
+$('play').onclick = () => play(!P.on);
 $('views').onclick = e => {
   const v = VIEWS[e.target.dataset.i]; if (!v) return; if (!v[1]) return home();
   const f = FACES[v[1]]; if (f.p !== 's') want.i = 1; if (f.p === 'd') want.d = 1;
@@ -354,7 +446,7 @@ cv.addEventListener('wheel', e => { e.preventDefault(); if (exact && !goal && e.
 cv.onkeydown = e => {
   const a = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[e.key];
   if (a) { e.shiftKey || mode === 'm' ? pan(-a[0] * 60, a[1] * 60) : (pivot(), turn(a[0] * 16, a[1] * 16)); }
-  else if (e.key === '+') zoomAt(.8); else if (e.key === '-') zoomAt(1.25); else if (e.key === '1') toOne(); else if (e.key === '2') toReal(); else if (e.key === '0') home(); else return;
+  else if (e.key === '+') zoomAt(.8); else if (e.key === '-') zoomAt(1.25); else if (e.key === '1') toOne(); else if (e.key === '2') toReal(); else if (e.key === '0') home(); else if (e.key === ' ') play(!P.on); else return;
   e.preventDefault();
 };
 let sized = false;
@@ -384,7 +476,7 @@ function drawVers() {
 async function setVer(k, n) {                              // la camara no se mueve si la cara ya esta a la vista
   const f = FACES[k], hid = want.i < 1 || (f.p === 'd' && want.d < .6) || dot(axes().F, f.n) > -.2;
   cur[k] = n; for (const b of $('vers').querySelectorAll('button')) b.setAttribute('aria-pressed', cur[b.dataset.k] === b.dataset.n);
-  if (hid) $('views').children[VIEWS.findIndex(v => v[1] === k)].click();
+  if (hid) $('views').querySelector('[data-i="' + VIEWS.findIndex(v => v[1] === k) + '"]').click();
   dirty = true; try { await load(n); } catch {} dirty = true;
 }
 $('vers').onclick = e => { const b = e.target.dataset; if (b.n) setVer(b.k, b.n); };
@@ -397,7 +489,7 @@ drawVers();
 })().catch(e => { $('load').textContent = 'No se ha podido cargar el arte: ' + e.message; });
 requestAnimationFrame(frame);
 const settle = () => { Object.assign(st, want); if (goal) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; } render(); sync(); };
-window.visor = {get real() { return real; }, get ppm() { return ppm; }, pos, cur, setVer, axes, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
+window.visor = {P, tick, play, poses, home, get real() { return real; }, get ppm() { return ppm; }, pos, cur, setVer, axes, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
 }
 </script>
 </body>
