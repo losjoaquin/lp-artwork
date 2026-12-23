@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Visor 3D del vinilo</title>
+<meta name="claude:search" content="Visor 3D interactivo de un LP de vinilo: se rota la funda, se saca el inner, se saca el disco y se hace zoom sobre el arte hasta su resolución original. Maqueta o mockup de un disco con portada, contraportada, lomo, letras, créditos y galletas sobre un fondo color arena.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light;--ink:#1d1a16;--red:#c9291a;--sand:#cdbda6;--paper:#f6f1e8;--line:#1d1a1633}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:radial-gradient(circle at 50% 40%,#dccfbb,var(--sand) 55%,#b5a48b);color:var(--ink);font:16px/1.35 Futura,Jost,"Century Gothic","Trebuchet MS",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline-offset:-4px}
+canvas.mv{cursor:move}canvas:active{cursor:grabbing}
+header{position:fixed;left:16px;top:14px;pointer-events:none;background:var(--paper);border-radius:6px;padding:8px 14px 9px}
+h1{font-size:22px;line-height:1.1;margin:0;font-weight:700}
+header p{margin:2px 0 0;font-size:15px}
+#zoom{position:fixed;right:16px;top:14px;display:flex;gap:6px;align-items:center}
+#pct{min-width:70px;text-align:center;font-variant-numeric:tabular-nums;font-size:16px;line-height:44px;background:var(--paper);border-radius:6px}
+footer{position:fixed;left:0;right:0;bottom:0;padding:12px 16px 14px;background:var(--paper);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:10px 22px;align-items:center}
+button{font:inherit;font-size:15px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:0 13px;cursor:pointer;white-space:nowrap}
+button:hover{border-color:var(--ink)}
+button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.piece{display:flex;gap:12px;align-items:center}.piece button{width:132px;flex:none}
+input[type=range]{flex:1;height:44px;margin:0;accent-color:var(--red);cursor:pointer}
+#views{grid-column:1/-1;display:flex;gap:6px;overflow-x:auto;padding:3px}#views button{flex:none}
+#load{position:fixed;inset:0;display:grid;place-content:center;text-align:center;font-size:18px;pointer-events:none}
+#hint{position:fixed;left:30px;top:84px;font-size:14px;max-width:270px;pointer-events:none}
+@media(max-width:680px){footer{grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 12px 10px}.modes{position:fixed;right:8px;top:64px}#hint{display:none}h1{font-size:18px}header{left:8px;top:64px;padding:5px 10px}header p{font-size:13px}#zoom{right:8px;gap:4px}#zoom button{padding:0 11px}#pct{min-width:54px;font-size:15px}}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="Vinilo en 3D. Flechas para rotar, mayúsculas y flechas para mover, más y menos para el zoom"></canvas>
+<header><h1>Joaquín Fénix</h1><p>Los amigos son para siempre</p></header>
+<div id="hint">Arrastra para rotar, rueda para acercarte. Doble clic en un punto para verlo a 1:1.</div>
+<div id="zoom"><span id="pct" aria-live="off"></span><button id="out" aria-label="Alejar">−</button><button id="in" aria-label="Acercar">+</button><button id="one" title="Un píxel del arte en cada píxel de la pantalla">1:1</button></div>
+<div id="load" role="status">Cargando el arte…</div>
+<footer>
+<div class="piece"><button id="bi">Sacar inner</button><input id="si" type="range" min="0" max="1" step=".005" aria-label="Posición del inner"></div>
+<div class="piece"><button id="bd">Sacar disco</button><input id="sd" type="range" min="0" max="1" step=".005" aria-label="Posición del disco"></div>
+<div class="modes"><button id="mr" aria-pressed="true">Rotar</button> <button id="mm" aria-pressed="false">Mover</button></div>
+<div id="views"></div>
+</footer>
+<!--TEX-->
+<script>
+{
+const $ = id => document.getElementById(id), cv = $('c');
+const gl = cv.getContext('webgl2', {antialias: true, alpha: true, premultipliedAlpha: true});
+const calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+// ---- medidas: 1 unidad = 100 mm ----
+const S = 3.15, T = .031, B = .0045, I = 3.10, IT = .021, IB = .001, DR = 1.51, DT = .018, LR = .5, HR = .0362;
+const RC = 3721 / S, RI = 3721 / I, RL = 1252 / 1.06;      // texeles por unidad: funda, inner, galletas
+const OUTX = S / 2 + I / 2 + .3, OUTY = I / 2 + DR + .25;
+// caras con arte. n: normal, r: eje derecho de quien mira, half: medio ancho/alto, l: borde izquierdo de la textura
+const FACES = {
+  front:  {p: 's', n: [0,0,1],  r: [1,0,0],  z: T/2,  hw: S/2, hh: S/2, d: RC, tw: 3721, th: 3721, l: -S/2, t: S/2},
+  back:   {p: 's', n: [0,0,-1], r: [-1,0,0], z: T/2,  hw: S/2, hh: S/2, d: RC, tw: 3719, th: 3721, l: S/2 - 3719/RC, t: S/2},
+  spine:  {p: 's', n: [-1,0,0], r: [0,0,1],  z: S/2,  hw: T/2, hh: S/2, d: RC, tw: 37, th: 3721, l: -18.5/RC, t: S/2},
+  letras: {p: 'i', n: [0,0,1],  r: [1,0,0],  z: IT/2, hw: I/2, hh: I/2, d: RI, tw: 3721, th: 3721, l: -I/2, t: I/2},
+  gracias:{p: 'i', n: [0,0,-1], r: [-1,0,0], z: IT/2, hw: I/2, hh: I/2, d: RI, tw: 3721, th: 3721, l: -I/2, t: I/2},
+  labelA: {p: 'd', n: [0,0,1],  r: [1,0,0],  z: DT/2, hw: DR, hh: DR, round: 1, d: RL, tw: 1252, th: 1252, l: -.53, t: .53},
+  labelB: {p: 'd', n: [0,0,-1], r: [-1,0,0], z: DT/2, hw: DR, hh: DR, round: 1, d: RL, tw: 1252, th: 1252, l: -.53, t: .53},
+};
+const st = {i: 1, d: .62}, want = {i: 1, d: .62};
+const pos = (p, s = st) => p === 's' ? [0,0,0] : [s.i * OUTX, p === 'd' ? s.d * OUTY : 0, 0];
+
+// ---- shaders ----
+const VS = `#version 300 es
+layout(location=0) in vec3 a;layout(location=1) in vec3 n;layout(location=2) in vec2 t;
+uniform mat4 vp;uniform vec3 off;out vec3 N,L;out vec2 U;
+void main(){N=n;L=a;U=t;gl_Position=vp*vec4(a+off,1.);}`;
+const FS = `#version 300 es
+precision highp float;in vec3 N,L;in vec2 U;out vec4 o;
+uniform sampler2D tx;uniform int kind;uniform vec3 F,R,Y,off;uniform float ex;
+float h(float x){return fract(sin(x*127.1)*43758.5453);}
+float vn(float x){float i=floor(x);return mix(h(i),h(i+1.),smoothstep(0.,1.,x-i));}
+float ln(float r,float g){float w=max(.0035,fwidth(r));return clamp(1.5-abs(r-g)/w,0.,1.)*.0035/w;}
+void main(){
+  vec3 n=normalize(N);if(dot(n,F)>0.)n=-n;             // F: hacia donde mira la camara
+  float f=clamp(-dot(n,F),0.,1.),lit=mix(.5,1.,f);vec3 c;
+  float off0=smoothstep(.0,.12,1.-f);
+  vec3 K=normalize(-F+R*.55+Y*.75);float sp=0.;
+  if(kind==0){c=texture(tx,U).rgb*lit;sp=.10*off0*pow(max(dot(n,normalize(K-F)),0.),30.);}
+  else if(kind==1)c=vec3(.90,.88,.84)*mix(.62,1.,f);
+  else if(kind==3)c=vec3(.42,.40,.37)*mix(.7,1.,f);
+  else{
+    float r=length(L.xy);c=vec3(.028,.028,.031);
+    if(abs(n.z)>.5){
+      bool A=N.z>0.;float g=0.;
+      if(A)g=max(max(ln(r,1.33),ln(r,1.19)),max(max(ln(r,1.04),ln(r,.90)),ln(r,.76)));
+      else g=max(max(ln(r,1.27),ln(r,1.06)),ln(r,.84));
+      float gr=smoothstep(.595,.60,r)*(1.-smoothstep(1.460,1.465,r))*(1.-g);
+      float w=fwidth(r),fi=vn(r*380.)*(1.-smoothstep(.3,1.,w*380.))+.5*smoothstep(.3,1.,w*380.),me=vn(r*60.);
+      float micro=mix(1.,.75+.5*step(.5,fract(r*160.)),1.-smoothstep(.2,.6,w*160.));
+      vec3 t=vec3(-L.y,L.x,0.)/max(r,1e-4);
+      vec3 K2=normalize(-F-R*.8+Y*.25);
+      float a=dot(t,normalize(K-F)),b=dot(t,normalize(K2-F));
+      float s1=pow(max(1.-a*a,0.),70.),s2=pow(max(1.-b*b,0.),110.);
+      c+=gr*(.30*s1+.16*s2)*(.6+.35*fi+.45*me)*micro*vec3(1.,.97,.92);
+      c+=(1.-gr)*.25*pow(max(dot(n,normalize(K-F)),0.),60.)*off0;
+    }else c+=.12*pow(max(dot(n,normalize(K-F)),0.),12.);
+  }
+  // sombra de la boca de la que sale cada pieza
+  if(ex>.5){float m=ex<1.5?(off.x+L.x-${(S/2).toFixed(4)}):(L.y+off.y-${(I/2).toFixed(4)});c*=mix(.62,1.,smoothstep(0.,.14,m));}
+  o=vec4(c+sp,1.);
+}`;
+const prog = gl.createProgram();
+for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+  const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(sh));
+  gl.attachShader(prog, sh);
+}
+gl.linkProgram(prog); gl.useProgram(prog);
+const u = k => gl.getUniformLocation(prog, k), UL = {vp: u('vp'), off: u('off'), kind: u('kind'), F: u('F'), R: u('R'), Y: u('Y'), ex: u('ex')};
+
+// ---- geometria ----
+const draws = [], tex = {};
+function add(p, kind, verts, idx, t) {
+  const va = gl.createVertexArray(); gl.bindVertexArray(va);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  [[0,3,0],[1,3,12],[2,2,24]].forEach(([l, n, o]) => { gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, n, gl.FLOAT, false, 32, o); });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idx), gl.STATIC_DRAW);
+  draws.push({p, kind, va, n: idx.length, t});
+}
+const mad = (a, b, k) => a.map((v, i) => v + b[i] * k);
+function art(name) {                                       // cara rectangular con textura
+  const f = FACES[name], v = [];
+  for (const [x, y] of [[-1,-1],[1,-1],[1,1],[-1,1]]) {
+    const P = mad(mad(mad([0,0,0], f.n, f.z), f.r, x * f.hw), [0,1,0], y * f.hh);
+    v.push(...P, ...f.n, (x * f.hw - f.l) * f.d / f.tw, (f.t - y * f.hh) * f.d / f.th);
+  }
+  add(f.p, 0, v, [0,1,2,0,2,3], name);
+}
+function box(p, a, b, kind, skip = '') {                   // caja lisa; skip: caras que ya llevan arte
+  const v = [], ix = [];
+  [['+x',0,1],['-x',0,-1],['+y',1,1],['-y',1,-1],['+z',2,1],['-z',2,-1]].forEach(([k, ax, s]) => {
+    if (skip.includes(k)) return;
+    const n = [0,0,0]; n[ax] = s; const o = v.length / 8, [q, w] = [0,1,2].filter(i => i !== ax);
+    for (const [e, g] of [[0,0],[1,0],[1,1],[0,1]]) { const P = []; P[ax] = s > 0 ? b[ax] : a[ax]; P[q] = e ? b[q] : a[q]; P[w] = g ? b[w] : a[w]; v.push(...P, ...n, 0, 0); }
+    ix.push(o, o+1, o+2, o, o+2, o+3);
+  });
+  add(p, kind, v, ix);
+}
+function shell(p, h, t, b, open) {                         // funda de dos tapas abierta por un lado
+  const e = p === 's' ? '-x' : '';                        // el lomo ya lleva su arte
+  box(p, [-h,-h,t/2-b], [h,h,t/2], 1, '+z' + e); box(p, [-h,-h,-t/2], [h,h,-t/2+b], 1, '-z' + e);
+  const z0 = -t/2 + b, z1 = t/2 - b;
+  box(p, [-h,-h,z0], [-h+b,h,z1], 3, p === 's' ? '-x' : '');
+  box(p, [-h,-h,z0], [h,-h+b,z1], 3);
+  if (open === 'x') box(p, [-h,h-b,z0], [h,h,z1], 3); else box(p, [h-b,-h,z0], [h,h,z1], 3);
+}
+function ring(p, kind, r0, r1, z, s, name) {
+  const v = [], ix = [], n = 256, f = name && FACES[name];
+  for (let i = 0; i <= n; i++) for (const r of [r0, r1]) {
+    const a = i / n * 2 * Math.PI, x = r * Math.cos(a), y = r * Math.sin(a);
+    v.push(x, y, z * s, 0, 0, s, f ? (x * s - f.l) * f.d / f.tw : 0, f ? (f.t - y) * f.d / f.th : 0);
+  }
+  for (let i = 0; i < n; i++) ix.push(2*i, 2*i+1, 2*i+3, 2*i, 2*i+3, 2*i+2);
+  add(p, kind, v, ix, name);
+}
+function wall(p, r, z) {
+  const v = [], ix = [], n = 256;
+  for (let i = 0; i <= n; i++) for (const s of [-1, 1]) { const a = i / n * 2 * Math.PI, c = Math.cos(a), d = Math.sin(a); v.push(r*c, r*d, s*z, c, d, 0, 0, 0); }
+  for (let i = 0; i < n; i++) ix.push(2*i, 2*i+1, 2*i+3, 2*i, 2*i+3, 2*i+2);
+  add(p, 2, v, ix);
+}
+shell('s', S/2, T, B, 'x'); ['front','back','spine'].forEach(art);
+shell('i', I/2, IT, IB, 'y'); ['letras','gracias'].forEach(art);
+for (const [s, n] of [[1,'labelA'],[-1,'labelB']]) { ring('d', 0, HR, LR, DT/2, s, n); ring('d', 2, LR, DR, DT/2, s); }
+wall('d', DR, DT/2); wall('d', HR, DT/2);
+
+// ---- camara ----
+const FOV = 30 * Math.PI / 180, TAN = Math.tan(FOV / 2);
+const cam = {yaw: -.5, pitch: .16, dist: 14, t: [0,0,0]};
+let goal = null, W = 1, H = 1, dpr = 1, ready = false, dirty = true, mode = 'r', exact = null;
+const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+function axes(c = cam) {
+  const cy = Math.cos(c.yaw), sy = Math.sin(c.yaw), cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
+  const b = [sy*cp, sp, cy*cp];                            // del objetivo a la camara
+  return {F: b.map(v => -v), R: [cy, 0, -sy], Y: [-sy*sp, cp, -cy*sp], E: mad(c.t, b, c.dist)};
+}
+const focal = () => H / 2 / TAN;                           // px de pantalla por unidad a distancia 1
+function pick(px, py) {                                    // px fisicos desde el centro, y hacia arriba
+  const A = axes(), D = mad(mad(A.F, A.R, px / focal()), A.Y, py / focal()); let best = null;
+  for (const k in FACES) {
+    const f = FACES[k], dn = dot(D, f.n); if (dn > -1e-4) continue;
+    const o = pos(f.p), e = mad(A.E, o, -1), s = (f.z - dot(e, f.n)) / dn; if (s <= 0 || (best && s >= best.s)) continue;
+    const q = mad(e, D, s), x = dot(q, f.r), y = q[1];
+    if (f.round ? Math.hypot(x, y) > DR : Math.abs(x) > f.hw || Math.abs(y) > f.hh) continue;
+    best = {s, k, f, P: mad(q, o, 1)};                     // s = profundidad sobre el eje de la camara
+  }
+  return best;
+}
+const ui = () => { const f = document.querySelector('footer').getBoundingClientRect().height; return {b: f + 14, t: innerWidth > 680 ? 74 : 112}; };
+function fit(yaw, pitch, only) {                           // encuadra una pieza o todas
+  const s = want, lo = [9,9], hi = [-9,-9];
+  for (const p of only ? [only] : ['s','i','d']) { const o = pos(p, s), h = p === 's' ? S/2 : p === 'i' ? I/2 : DR; [0,1].forEach(i => { lo[i] = Math.min(lo[i], o[i]-h); hi[i] = Math.max(hi[i], o[i]+h); }); }
+  const a = ui(), vh = H / dpr, free = Math.max(120, vh - a.b - a.t), w = (hi[0]-lo[0]) * Math.max(.25, Math.abs(Math.cos(yaw))) + .12, h = hi[1]-lo[1];
+  const pxu = Math.min(free * .94 / h, innerWidth * .88 / w), dist = vh / 2 / TAN / pxu + (hi[0]-lo[0]) / 2 * Math.abs(Math.sin(yaw));
+  return {yaw, pitch, dist, t: [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2 - (a.b - a.t) / 2 / pxu, 0]};
+}
+const near = (y, ref) => y + Math.round((ref - y) / 2 / Math.PI) * 2 * Math.PI;
+function go(g, ex = null) { g.yaw = near(g.yaw, cam.yaw); goal = g; exact = ex; dirty = true; }
+let homeDist = 14;
+function home(yaw = -.5, pitch = .16, only) { const g = fit(yaw, pitch, only); homeDist = fit(yaw, pitch).dist; setMode('r'); go(g); }
+
+const seen = () => { $('hint').hidden = true; };
+function zoomAt(k, px = 0, py = 0) {
+  seen();
+  goal = null; exact = null;
+  const h = pick(px, py), A = axes(); let P, d;
+  if (h) { P = h.P; d = h.s; } else { d = cam.dist; P = mad(mad(mad(A.E, A.F, d), A.R, px / focal() * d), A.Y, py / focal() * d); }
+  const min = focal() / (h ? h.f.d : RC);                  // aqui 1 texel = 1 pixel fisico
+  if (k < 1) k = Math.min(1, Math.max(k, min / d)); else k = Math.max(1, Math.min(k, homeDist * 2 / cam.dist));
+  cam.t = cam.t.map((v, i) => P[i] + (v - P[i]) * k); cam.dist *= k; dirty = true;
+}
+function toOne(px = 0, py = 0) {                           // de frente y a tamano exacto
+  const h = pick(px, py), A = axes(), far = k => Math.hypot(...mad(pos(FACES[k].p), cam.t, -1));
+  const k = h ? h.k : Object.keys(FACES).filter(k => k !== 'spine' && dot(A.F, FACES[k].n) < 0).sort((a, b) => far(a) - far(b))[0] || 'front', f = FACES[k], o = pos(f.p), P = h ? h.P : o;
+  const t = mad(P, f.n, dot(o, f.n) + f.z - dot(P, f.n)), yaw = Math.atan2(f.n[0], f.n[2]);
+  seen(); setMode('m'); go({yaw, pitch: 0, dist: focal() / f.d, t}, k);
+}
+function snap() {                                          // centra cada texel en su pixel
+  const f = FACES[exact], o = pos(f.p), ox = dot(o, f.r) + f.l, oy = o[1] + f.t;
+  const x = dot(cam.t, f.r), y = cam.t[1], fx = (Math.round((x - ox) * f.d - W/2) + W/2) / f.d + ox, fy = oy - (Math.round((oy - y) * f.d - H/2) + H/2) / f.d;
+  const c = mad(cam.t, f.r, fx - x); c[1] = fy; return {...cam, t: c};
+}
+
+// ---- dibujo ----
+function mat(c) {
+  const {F, R, Y, E} = axes(c), n = .15, f = 80, a = 1 / TAN, q = -(f+n)/(f-n), w = -2*f*n/(f-n), e = [-dot(R,E), -dot(Y,E), dot(F,E)], x = a * H / W;
+  const m = []; for (let i = 0; i < 3; i++) m.push(x*R[i], a*Y[i], -q*F[i], F[i]);
+  m.push(x*e[0], a*e[1], q*e[2] + w, -e[2]); return m;
+}
+function render() {
+  const c = exact && !goal ? snap() : cam, A = axes(c);
+  gl.viewport(0, 0, W, H); gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.enable(gl.DEPTH_TEST);
+  gl.uniformMatrix4fv(UL.vp, false, mat(c)); gl.uniform3fv(UL.F, A.F); gl.uniform3fv(UL.R, A.R); gl.uniform3fv(UL.Y, A.Y);
+  for (const d of draws) {
+    gl.uniform3fv(UL.off, pos(d.p)); gl.uniform1i(UL.kind, d.kind); gl.uniform1f(UL.ex, d.p === 's' ? 0 : d.p === 'i' ? 1 : st.i > .999 ? 2 : 1);
+    if (d.t) gl.bindTexture(gl.TEXTURE_2D, tex[d.t]);
+    gl.bindVertexArray(d.va); gl.drawElements(gl.TRIANGLES, d.n, gl.UNSIGNED_INT, 0);
+  }
+  const h = pick(0, 0), z = exact && !goal ? 1 : focal() / (h ? h.s * h.f.d : cam.dist * RC);
+  $('pct').textContent = (z > .995 ? 100 : z < .1 ? (z * 100).toFixed(1).replace('.', ',') : Math.min(99, Math.round(z * 100))) + ' %';
+}
+let last = 0;
+function frame(now) {
+  requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!ready) return;
+  const k = calm ? 1 : 1 - Math.exp(-dt * 7);
+  const step = (key, to) => { const d = to - st[key]; if (!d) return; st[key] = Math.abs(d) < .002 ? to : st[key] + d * k; dirty = true; };
+  if (want.i < 1 && st.d > 0) step('d', 0); else { step('i', want.i); if (st.i === 1) step('d', want.d); }
+  if (goal) {
+    let e = Math.abs(goal.yaw - cam.yaw) + Math.abs(goal.pitch - cam.pitch) + Math.abs(Math.log(goal.dist / cam.dist)) + Math.hypot(...mad(goal.t, cam.t, -1)) / cam.dist;
+    if (e < .0006) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; }
+    else { cam.yaw += (goal.yaw - cam.yaw) * k; cam.pitch += (goal.pitch - cam.pitch) * k; cam.dist *= Math.pow(goal.dist / cam.dist, k); cam.t = cam.t.map((v, i) => v + (goal.t[i] - v) * k); }
+    dirty = true;
+  }
+  if (dirty) { dirty = false; render(); sync(); }
+}
+
+// ---- controles ----
+function sync() {
+  for (const [k, b, s, n] of [['i','bi','si','inner'],['d','bd','sd','disco']]) {
+    if (document.activeElement !== $(s) || want[k] !== +$(s).value) $(s).value = want[k];
+    const x = (want[k] > .5 ? 'Guardar ' : 'Sacar ') + n; if ($(b).textContent !== x) $(b).textContent = x;
+  }
+}
+function setMode(m) { mode = m; $('mr').setAttribute('aria-pressed', m === 'r'); $('mm').setAttribute('aria-pressed', m === 'm'); cv.classList.toggle('mv', m === 'm'); }
+function setWant(k, v) { want[k] = v; if (k === 'd' && v > 0) want.i = 1; if (k === 'i' && v < 1) want.d = 0; home(cam.yaw, cam.pitch); }
+$('bi').onclick = () => setWant('i', want.i > .5 ? 0 : 1); $('bd').onclick = () => setWant('d', want.d > .5 ? 0 : 1);
+$('si').oninput = e => setWant('i', +e.target.value); $('sd').oninput = e => setWant('d', +e.target.value);
+$('mr').onclick = () => setMode('r'); $('mm').onclick = () => setMode('m');
+$('in').onclick = () => zoomAt(.7); $('out').onclick = () => zoomAt(1 / .7); $('one').onclick = () => toOne();
+const VIEWS = [['Todo'],['Portada','front'],['Contraportada','back'],['Lomo','spine'],['Letras','letras'],['Créditos','gracias'],['Cara A','labelA'],['Cara B','labelB']];
+$('views').innerHTML = VIEWS.map((v, i) => `<button data-i="${i}">${v[0]}</button>`).join('');
+$('views').onclick = e => {
+  const v = VIEWS[e.target.dataset.i]; if (!v) return; if (!v[1]) return home();
+  const f = FACES[v[1]]; if (f.p !== 's') want.i = 1; if (f.p === 'd') want.d = 1;
+  home(v[1] === 'spine' ? -1.25 : Math.atan2(f.n[0], f.n[2]), 0, f.p);
+};
+const pts = new Map(), at = e => [(e.clientX - innerWidth / 2) * dpr, (innerHeight / 2 - e.clientY) * dpr];
+let two = null;
+function pan(dx, dy) {                                     // px fisicos
+  const h = pick(0, 0), A = axes(), k = (h ? h.s : cam.dist) / focal(); goal = null;
+  cam.t = mad(mad(cam.t, A.R, -dx * k), A.Y, -dy * k); dirty = true;
+}
+function pivot() { if (cam.dist < homeDist * .6) { const h = pick(0, 0); if (h) { const A = axes(); cam.t = h.P; cam.dist = h.s; } } }
+function turn(dx, dy) { seen(); goal = null; exact = null; cam.yaw -= dx * .006; cam.pitch = Math.max(-1.5, Math.min(1.5, cam.pitch + dy * .006)); dirty = true; }
+cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); two = null; if (pts.size === 1) { if (goal) { goal = null; exact = null; } pivot(); } };
+cv.onpointermove = e => {
+  const p = pts.get(e.pointerId); if (!p) return; const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY;
+  if (pts.size === 1) { if (mode === 'm' || e.shiftKey || e.buttons & 6) pan(dx * dpr, -dy * dpr); else turn(dx, dy); }
+  else if (pts.size === 2) {
+    const [a, b] = [...pts.values()], n = {d: Math.hypot(a[0]-b[0], a[1]-b[1]), x: (a[0]+b[0])/2, y: (a[1]+b[1])/2};
+    if (two) { pan((n.x - two.x) * dpr, (two.y - n.y) * dpr); zoomAt(two.d / Math.max(1, n.d), ...at({clientX: n.x, clientY: n.y})); } two = n;
+  }
+};
+cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); two = null; };
+cv.oncontextmenu = e => e.preventDefault();
+cv.ondblclick = e => exact ? home(cam.yaw, 0) : toOne(...at(e));
+cv.addEventListener('wheel', e => { e.preventDefault(); if (exact && !goal && e.deltaY < 0) return; zoomAt(Math.exp(Math.max(-120, Math.min(120, e.deltaY * (e.deltaMode ? 30 : 1))) * .0016), ...at(e)); }, {passive: false});
+cv.onkeydown = e => {
+  const a = {ArrowLeft: [-1,0], ArrowRight: [1,0], ArrowUp: [0,-1], ArrowDown: [0,1]}[e.key];
+  if (a) { e.shiftKey || mode === 'm' ? pan(-a[0] * 60, a[1] * 60) : (pivot(), turn(a[0] * 16, a[1] * 16)); }
+  else if (e.key === '+') zoomAt(.8); else if (e.key === '-') zoomAt(1.25); else if (e.key === '1') toOne(); else if (e.key === '0') home(); else return;
+  e.preventDefault();
+};
+let sized = false;
+function size(w, h) {
+  if (w === W && h === H) return; const was = exact; W = cv.width = w; H = cv.height = h; dpr = w / Math.max(1, innerWidth); dirty = true;
+  if (!sized) { sized = true; Object.assign(cam, fit(-.5, .16)); homeDist = cam.dist; } else if (was) { goal = null; cam.dist = focal() / FACES[was].d; } else home(cam.yaw, cam.pitch);
+}
+const ro = new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize?.[0]; b ? size(b.inlineSize, b.blockSize) : size(Math.round(e.contentRect.width * devicePixelRatio), Math.round(e.contentRect.height * devicePixelRatio)); });
+try { ro.observe(cv, {box: 'device-pixel-content-box'}); } catch { ro.observe(cv); }
+
+// ---- texturas: sin perdida, a su resolucion original ----
+(async () => {
+  const an = gl.getExtension('EXT_texture_filter_anisotropic'), names = Object.keys(FACES); let done = 0;
+  for (const n of names) {
+    const el = $('tex-' + n); let blob;
+    if (el) { const s = atob(el.textContent.trim()), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); blob = new Blob([a], {type: 'image/webp'}); el.remove(); }
+    else { const r = await fetch(n + '.webp'); if (!r.ok) throw Error(n); blob = await r.blob(); }
+    const im = await createImageBitmap(blob, {premultiplyAlpha: 'none', colorSpaceConversion: 'none'});
+    gl.bindTexture(gl.TEXTURE_2D, tex[n] = gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, im); im.close(); gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+    $('load').textContent = `Cargando el arte… ${++done} de ${names.length}`;
+    await new Promise(r => setTimeout(r));
+  }
+  $('load').remove(); ready = true; dirty = true;
+})().catch(e => { $('load').textContent = 'No se ha podido cargar el arte: ' + e.message; });
+requestAnimationFrame(frame);
+const settle = () => { Object.assign(st, want); if (goal) { Object.assign(cam, {...goal, t: [...goal.t]}); goal = null; } render(); sync(); };
+window.visor = {pos, settle, cam, st, want, FACES, render, snap, toOne, get goal() { return goal; }, get exact() { return exact; }, size: () => [W, H, dpr], tex, gl};
+}
+</script>
+</body>
+</html>
